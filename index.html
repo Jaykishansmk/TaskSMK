@@ -3273,8 +3273,22 @@
         const tx = (s, m = 'readonly') => db.transaction(s, m).objectStore(s);
         const dbAll = s => new Promise((ok, f) => { const r = tx(s).getAll(); r.onsuccess = () => ok(r.result || []); r.onerror = f; });
         const dbGet = (s, id) => new Promise((ok, f) => { const r = tx(s).get(id); r.onsuccess = () => ok(r.result); r.onerror = f; });
-        const dbPut = (s, o) => new Promise((ok, f) => { const r = tx(s, 'readwrite').put(o); r.onsuccess = () => ok(r.result); r.onerror = f; });
-        const dbDel = (s, id) => new Promise((ok, f) => { const r = tx(s, 'readwrite').delete(id); r.onsuccess = () => ok(); r.onerror = f; });
+        const dbPut = (s, o, skipSync = false) => new Promise((ok, f) => { 
+            const r = tx(s, 'readwrite').put(o); 
+            r.onsuccess = () => { 
+                if (!skipSync && window.tfCloud && window.tfCloud.user && window.tfCloud.syncDoc) window.tfCloud.syncDoc(s, o); 
+                ok(r.result); 
+            }; 
+            r.onerror = f; 
+        });
+        const dbDel = (s, id, skipSync = false) => new Promise((ok, f) => { 
+            const r = tx(s, 'readwrite').delete(id); 
+            r.onsuccess = () => { 
+                if (!skipSync && window.tfCloud && window.tfCloud.user && window.tfCloud.deleteDoc) window.tfCloud.deleteDoc(s, id); 
+                ok(); 
+            }; 
+            r.onerror = f; 
+        });
         const dbClr = s => new Promise((ok, f) => { const r = tx(s, 'readwrite').clear(); r.onsuccess = () => ok(); r.onerror = f; });
 
         // =============================================
@@ -5201,6 +5215,8 @@
             signIn: async () => { alert("Google Sign-In requires Firebase configuration. Please add your credentials to the Task.html file."); },
             signOut: async () => { },
             syncData: async () => { },
+            syncDoc: null,
+            deleteDoc: null,
             pushActivity: async (action, entity) => {
                 console.log(`[Offline History] ${action}: ${entity}`);
             },
@@ -5219,14 +5235,67 @@
                     const auth = authModule.getAuth(firebaseApp);
                     const db = fsModule.getFirestore(firebaseApp);
                     window.tfCloud.enabled = true;
-                    // Fully implement Google Sign in and Firestore sync here when API keys are available
+                    
+                    const SYNC_COLS = ['tasks', 'teams', 'members', 'bugs'];
+                    
+                    window.tfCloud.syncDoc = async (store, obj) => {
+                        if (!SYNC_COLS.includes(store) || !window.tfCloud.user) return;
+                        try { await fsModule.setDoc(fsModule.doc(db, store, obj.id), obj); } catch (e) { console.error('Sync error:', e); }
+                    };
+                    
+                    window.tfCloud.deleteDoc = async (store, id) => {
+                        if (!SYNC_COLS.includes(store) || !window.tfCloud.user) return;
+                        try { await fsModule.deleteDoc(fsModule.doc(db, store, id)); } catch (e) { console.error('Delete error:', e); }
+                    };
+
+                    window.tfCloud.syncData = async () => {
+                        toast('🔄', 'Syncing', 'Pushing local data to cloud...');
+                        for (const col of SYNC_COLS) {
+                            for (const obj of APP[col] || []) {
+                                await window.tfCloud.syncDoc(col, obj);
+                            }
+                        }
+                    };
+
                     window.tfCloud.signIn = async () => {
                         const provider = new authModule.GoogleAuthProvider();
                         try {
                             const result = await authModule.signInWithPopup(auth, provider);
                             window.tfCloud.user = result.user;
                             toast('✅', 'Signed In', `Welcome, ${result.user.displayName}`);
-                            // Trigger full sync
+                            if (document.getElementById('cloud-sync-text')) document.getElementById('cloud-sync-text').innerText = 'Synced';
+                            
+                            // Start Listeners
+                            SYNC_COLS.forEach(collection => {
+                                fsModule.onSnapshot(fsModule.collection(db, collection), (snapshot) => {
+                                    let changed = false;
+                                    snapshot.docChanges().forEach(change => {
+                                        const data = change.doc.data();
+                                        const id = change.doc.id;
+                                        if (change.type === 'added' || change.type === 'modified') {
+                                            dbPut(collection, data, true);
+                                            const arr = APP[collection];
+                                            const idx = arr.findIndex(item => item.id === id);
+                                            if (idx >= 0) arr[idx] = data; else arr.push(data);
+                                            changed = true;
+                                        } else if (change.type === 'removed') {
+                                            dbDel(collection, id, true);
+                                            APP[collection] = APP[collection].filter(item => item.id !== id);
+                                            changed = true;
+                                        }
+                                    });
+                                    if (changed) {
+                                        if (typeof render === 'function') render(APP.section);
+                                        if (typeof renderDash === 'function') renderDash();
+                                        if (typeof renderBugs === 'function' && APP.section === 'testing') renderBugs();
+                                        if (typeof updateBugBadge === 'function') updateBugBadge();
+                                        if (typeof refreshST === 'function') refreshST();
+                                    }
+                                });
+                            });
+                            
+                            // Push local data
+                            await window.tfCloud.syncData();
                         } catch (e) {
                             toast('❌', 'Auth Error', e.message);
                         }
