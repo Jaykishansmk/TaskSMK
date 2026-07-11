@@ -5240,7 +5240,7 @@
                     
                     window.tfCloud.syncDoc = async (store, obj) => {
                         if (!SYNC_COLS.includes(store) || !window.tfCloud.user) return;
-                        try { await fsModule.setDoc(fsModule.doc(db, store, obj.id), obj); } catch (e) { console.error('Sync error:', e); }
+                        try { await fsModule.setDoc(fsModule.doc(db, store, obj.id), obj, { merge: true }); } catch (e) { console.error('Sync error:', e); }
                     };
                     
                     window.tfCloud.deleteDoc = async (store, id) => {
@@ -5295,10 +5295,24 @@
                         setTimeout(window.tfCloud.syncData, 3000); 
                     };
 
-                    authModule.onAuthStateChanged(auth, (user) => {
+                    authModule.onAuthStateChanged(auth, async (user) => {
                         if (user) {
                             window.tfCloud.user = user;
                             if (document.getElementById('cloud-sync-text')) document.getElementById('cloud-sync-text').innerText = 'Synced';
+                            
+                            // Auto-register user as a member
+                            try {
+                                const memberObj = {
+                                    id: user.uid,
+                                    name: user.displayName || 'Unnamed User',
+                                    email: user.email || '',
+                                    role: 'Member',
+                                    color: '#3b82f6',
+                                    createdAt: new Date().toISOString()
+                                };
+                                await fsModule.setDoc(fsModule.doc(db, 'members', user.uid), memberObj, { merge: true });
+                            } catch(e) { console.error('Failed to register member', e); }
+                            
                             startListeners();
                         } else {
                             window.tfCloud.user = null;
