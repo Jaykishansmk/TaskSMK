@@ -1,0 +1,127 @@
+# TaskFlow Pro: Architecture & Codebase Documentation
+
+This document provides a comprehensive technical breakdown of the TaskFlow Pro application. It is designed to act as a blueprint so that a developer could completely replicate or rebuild this project from scratch.
+
+---
+
+## 1. High-Level Architecture
+
+TaskFlow Pro is built as a **Single-Page Application (SPA)** contained almost entirely within a single file (`Task.html`). It relies on **Vanilla JavaScript**, **CSS**, and **HTML** with zero build tools (like Webpack or Vite) or heavy frameworks (like React or Angular).
+
+### Core Philosophies:
+- **Offline-First:** The app reads and writes everything to a local IndexedDB database first, allowing it to function completely without an internet connection.
+- **Real-Time Sync:** When connected, it uses Firebase to synchronize the local database with a cloud database in real-time.
+- **Zero-Dependency UI:** All UI components (modals, dropdowns, drag-and-drop, calendars) are built from scratch using raw DOM manipulation, except for charts which use Chart.js.
+
+---
+
+## 2. File Structure
+
+The project consists of three main files:
+1. **`Task.html`**: The entire application (HTML structure, CSS styling, and JavaScript logic).
+2. **`manifest.json`**: Provides Progressive Web App (PWA) metadata (icons, colors, display mode) so the app can be installed on mobile/desktop.
+3. **`sw.js`**: The Service Worker that caches `Task.html` and `manifest.json` to allow the app to load when offline.
+
+---
+
+## 3. Data Model & State Management
+
+### The Global State (`APP`)
+The application state is held in a single global object named `APP`. This object contains arrays for all the core data entities and tracks the current UI state.
+
+```javascript
+const APP = {
+    section: 'dashboard', // Current active page
+    theme: 'system',      // Light/Dark mode
+    tasks: [],            // Array of Task objects
+    teams: [],            // Array of Team objects
+    members: [],          // Array of Member objects
+    bugs: [],             // Array of Bug/QA objects
+    // ... UI filters and selection state
+};
+```
+
+### Data Entities
+1. **Tasks**: Have properties like `id`, `title`, `desc`, `status` (todo, inprogress, done), `priority` (low, medium, high), `teamId`, `assignedTo` (array of member IDs), `dueDate`, and `createdAt`.
+2. **Teams**: Have `id`, `name`, `desc`, `managerId`, and `memberIds` (array of IDs).
+3. **Members**: Have `id` (usually Firebase User UID), `name`, `email`, `role`, and `color`.
+4. **Bugs**: Used in the QA module with fields like `severity`, `steps`, and `status`.
+
+---
+
+## 4. Database Layer (IndexedDB)
+
+The app uses the browser's native **IndexedDB** API, abstracted behind simple Promise-based helper functions:
+- `initDB()`: Creates the database (`TFPro`) and the object stores (`tasks`, `teams`, `members`, `bugs`, `settings`).
+- `dbAll(store)`: Returns all records in a store.
+- `dbPut(store, obj, skipSync)`: Upserts a record. If `skipSync` is false, it also triggers a push to Firebase.
+- `dbDel(store, id, skipSync)`: Deletes a record.
+
+When the app loads, `init()` calls `initDB()`, then uses `dbAll()` to load everything into the `APP` state arrays, and finally renders the initial UI.
+
+---
+
+## 5. Cloud Synchronization (Firebase)
+
+The app uses Firebase Auth and Firestore for real-time collaboration.
+
+### Authentication
+- Uses `signInWithPopup` (Google Provider).
+- `onAuthStateChanged` listens for the user's session. When a user logs in, the app automatically registers them into the `members` collection.
+
+### Sync Logic
+- **Uploads:** Whenever `dbPut` or `dbDel` is called by a user action, it intercepts the call and executes `window.tfCloud.syncDoc` (which calls `setDoc(..., { merge: true })`).
+- **Downloads:** When a user logs in, the app starts `onSnapshot` listeners on the 4 main collections. If someone else makes a change in the cloud, `onSnapshot` fires, updates the local IndexedDB using `dbPut(..., true)` (skipping the upload to avoid infinite loops), updates the `APP` arrays in memory, and triggers a UI re-render.
+- **Initial Sync:** A `syncData()` function pushes any offline-created local data up to the cloud shortly after login.
+
+---
+
+## 6. UI & Routing Engine
+
+Since there is no framework, the app handles "pages" by showing and hiding `<section>` tags.
+
+### Routing
+The `go(sectionName)` function:
+1. Hides all sections.
+2. Unhides the requested section (e.g., `s-dashboard`, `s-tasks`).
+3. Updates the active state on the sidebar navigation.
+4. Calls the specific render function for that page (e.g., `renderTasks()`).
+
+### Rendering Strategy
+The app heavily utilizes Template Literals to generate HTML strings and injects them via `innerHTML`.
+Example:
+```javascript
+function renderTasks() {
+    const list = document.getElementById('task-list');
+    list.innerHTML = APP.tasks.map(task => `
+        <div class="task-card">
+            <h3>${task.title}</h3>
+            <button onclick="deleteTask('${task.id}')">Delete</button>
+        </div>
+    `).join('');
+}
+```
+*(Note: Real implementation handles escaping strings to prevent XSS).*
+
+---
+
+## 7. Key Features & Modules
+
+1. **Dashboard (`renderDash`)**: Uses `Chart.js` (loaded via CDN) to draw bar charts of task completions and pie charts of priorities by calculating statistics from the `APP.tasks` array.
+2. **Task Management**: Supports a list view and a Kanban board. Drag-and-drop is implemented using native HTML5 `draggable="true"` and listening to `ondragstart`, `ondragover`, and `ondrop` events to update a task's status.
+3. **Calendar**: A grid generated in JS based on the current month/year. It filters `APP.tasks` by `dueDate` and places indicators on the respective days.
+4. **Teams & Members**: Standard CRUD (Create, Read, Update, Delete) interfaces to manage arrays of users and their relationships to tasks.
+5. **Dark Mode**: Managed via CSS Custom Properties (`--bg1`, `--text1`, etc.). JavaScript toggles a `dark-theme` class on the `<body>` element.
+
+---
+
+## 8. Summary of How to Replicate
+
+To rebuild this from scratch:
+1. **Setup HTML skeleton**: Create the layout with a Sidebar and a Main Content area.
+2. **Define CSS Variables**: Establish a design system using CSS variables for colors, typography, and spacing to easily support Dark Mode.
+3. **Build the DB Wrapper**: Write IndexedDB wrappers (`dbPut`, `dbGet`, etc.) to handle offline data storage.
+4. **Create State & Router**: Create the global `APP` object and the `go(section)` function to toggle view visibility.
+5. **Build Features (CRUD)**: Write the HTML templates and JavaScript functions to Add/Edit/Delete Tasks, Teams, and Members.
+6. **Integrate Firebase**: Load Firebase via ES Modules (`import(...)`), set up Google Auth, and hook Firestore `setDoc` and `onSnapshot` into your IndexedDB wrappers.
+7. **Add PWA**: Write a `manifest.json` and a basic `sw.js` for caching.
