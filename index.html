@@ -5257,45 +5257,65 @@
                         }
                     };
 
+                    let listenersStarted = false;
+                    const startListeners = () => {
+                        if (listenersStarted) return;
+                        listenersStarted = true;
+                        
+                        // Start Listeners
+                        SYNC_COLS.forEach(collection => {
+                            fsModule.onSnapshot(fsModule.collection(db, collection), (snapshot) => {
+                                let changed = false;
+                                snapshot.docChanges().forEach(change => {
+                                    const data = change.doc.data();
+                                    const id = change.doc.id;
+                                    if (change.type === 'added' || change.type === 'modified') {
+                                        dbPut(collection, data, true);
+                                        const arr = APP[collection];
+                                        const idx = arr.findIndex(item => item.id === id);
+                                        if (idx >= 0) arr[idx] = data; else arr.push(data);
+                                        changed = true;
+                                    } else if (change.type === 'removed') {
+                                        dbDel(collection, id, true);
+                                        APP[collection] = APP[collection].filter(item => item.id !== id);
+                                        changed = true;
+                                    }
+                                });
+                                if (changed) {
+                                    if (typeof render === 'function') render(APP.section);
+                                    if (typeof renderDash === 'function') renderDash();
+                                    if (typeof renderBugs === 'function' && APP.section === 'testing') renderBugs();
+                                    if (typeof updateBugBadge === 'function') updateBugBadge();
+                                    if (typeof refreshST === 'function') refreshST();
+                                }
+                            });
+                        });
+                        
+                        // Push local data that might not be in cloud yet
+                        setTimeout(window.tfCloud.syncData, 3000); 
+                    };
+
+                    authModule.onAuthStateChanged(auth, (user) => {
+                        if (user) {
+                            window.tfCloud.user = user;
+                            if (document.getElementById('cloud-sync-text')) document.getElementById('cloud-sync-text').innerText = 'Synced';
+                            startListeners();
+                        } else {
+                            window.tfCloud.user = null;
+                            if (document.getElementById('cloud-sync-text')) document.getElementById('cloud-sync-text').innerText = 'Cloud Sync';
+                            listenersStarted = false;
+                        }
+                    });
+
                     window.tfCloud.signIn = async () => {
+                        if (window.tfCloud.user) {
+                            toast('✅', 'Already Signed In', `Welcome back, ${window.tfCloud.user.displayName}`);
+                            return;
+                        }
                         const provider = new authModule.GoogleAuthProvider();
                         try {
                             const result = await authModule.signInWithPopup(auth, provider);
-                            window.tfCloud.user = result.user;
                             toast('✅', 'Signed In', `Welcome, ${result.user.displayName}`);
-                            if (document.getElementById('cloud-sync-text')) document.getElementById('cloud-sync-text').innerText = 'Synced';
-                            
-                            // Start Listeners
-                            SYNC_COLS.forEach(collection => {
-                                fsModule.onSnapshot(fsModule.collection(db, collection), (snapshot) => {
-                                    let changed = false;
-                                    snapshot.docChanges().forEach(change => {
-                                        const data = change.doc.data();
-                                        const id = change.doc.id;
-                                        if (change.type === 'added' || change.type === 'modified') {
-                                            dbPut(collection, data, true);
-                                            const arr = APP[collection];
-                                            const idx = arr.findIndex(item => item.id === id);
-                                            if (idx >= 0) arr[idx] = data; else arr.push(data);
-                                            changed = true;
-                                        } else if (change.type === 'removed') {
-                                            dbDel(collection, id, true);
-                                            APP[collection] = APP[collection].filter(item => item.id !== id);
-                                            changed = true;
-                                        }
-                                    });
-                                    if (changed) {
-                                        if (typeof render === 'function') render(APP.section);
-                                        if (typeof renderDash === 'function') renderDash();
-                                        if (typeof renderBugs === 'function' && APP.section === 'testing') renderBugs();
-                                        if (typeof updateBugBadge === 'function') updateBugBadge();
-                                        if (typeof refreshST === 'function') refreshST();
-                                    }
-                                });
-                            });
-                            
-                            // Push local data
-                            await window.tfCloud.syncData();
                         } catch (e) {
                             toast('❌', 'Auth Error', e.message);
                         }
